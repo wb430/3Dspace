@@ -10,6 +10,10 @@ import IconsResolver from 'unplugin-icons/resolver'
 
 // https://vite.dev/config/
 export default defineConfig({
+  base: '/3Dspace/',
+  worker: {
+    format: 'es',
+  },
   plugins: [
     vue(),
     vueDevTools(),
