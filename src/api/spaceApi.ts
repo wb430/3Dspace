@@ -117,6 +117,25 @@ export function getCelestrakTleApi(group = 'visual') {
 
 // Celestrak 接口不稳定：偶尔返回空数据或超时，所以带重试 + 备用分组兜底
 async function fetchTleWithRetry() {
+  // 优先读随站点发布的 TLE 快照（构建时下载，同源无跨域/地区访问问题）
+  try {
+    const res = await service.get<string>(`${import.meta.env.BASE_URL}tle/visual.txt`, {
+      responseType: 'text',
+      timeout: 20000,
+    })
+    const satList = parseTLE(res.data || '')
+    if (satList.length > 0) {
+      return satList.map((item) => ({
+        name: item.name,
+        noradId: item.noradId,
+        line1: item.line1,
+        line2: item.line2,
+        satrec: item.satrec,
+      }))
+    }
+  } catch {
+    // 快照不可用时继续走 Celestrak 直连
+  }
   const groups = ['visual', 'visual', 'stations']
   let lastError: unknown = null
   for (const group of groups) {
