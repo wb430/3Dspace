@@ -105,29 +105,60 @@ export interface TleItem {
 //   return res
 // }
 
-export function getCelestrakTleApi() {
+export function getCelestrakTleApi(group = 'visual') {
   return service.get<string>(
-    'https://celestrak.org/NORAD/elements/gp.php?GROUP=visual&FORMAT=tle',
+    `https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=tle`,
     {
       responseType: 'text',
+      timeout: 20000,
     },
   )
 }
 
+// Celestrak 接口不稳定：偶尔返回空数据或超时，所以带重试 + 备用分组兜底
+async function fetchTleWithRetry() {
+  const groups = ['visual', 'visual', 'stations']
+  let lastError: unknown = null
+  for (const group of groups) {
+    try {
+      const res = await getCelestrakTleApi(group)
+      const satList = parseTLE(res.data || '')
+      if (satList.length > 0) {
+        // 只保留需要的字段（satrec 也保留，供轨道推演使用）
+        return satList.map((item) => ({
+          name: item.name,
+          noradId: item.noradId,
+          line1: item.line1,
+          line2: item.line2,
+          satrec: item.satrec,
+        }))
+      }
+      lastError = new Error(`Celestrak 返回空数据 (GROUP=${group})`)
+    } catch (err) {
+      lastError = err
+    }
+    // 稍等一下再重试，避免连打接口
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+  }
+  throw lastError ?? new Error('卫星数据加载失败')
+}
+
 export async function getSatelliteTleWithCache() {
-  // 未过期直接读本地缓存（不走接口）；过期才请求接口并写入缓存（逻辑封装在 getOrFetch 内）
-  return satelliteCache.getOrFetch(async () => {
-    const res = await getCelestrakTleApi()
-    const satList = parseTLE(res.data)
-    // 只保留需要的字段（satrec 也保留，供轨道推演使用）
-    return satList.map((item) => ({
-      name: item.name,
-      noradId: item.noradId,
-      line1: item.line1,
-      line2: item.line2,
-      satrec: item.satrec,
-    }))
-  })
+  const cached = satelliteCache.get()
+  // 缓存未过期且非空：直接用本地数据
+  if (!satelliteCache.isExpired() && cached && cached.length > 0) {
+    return cached
+  }
+  try {
+    const data = await fetchTleWithRetry()
+    // 只有拿到真实数据才写入缓存，空数据绝不缓存
+    if (data.length > 0) satelliteCache.set(data)
+    return data
+  } catch (err) {
+    console.error('卫星数据加载失败，使用旧缓存兜底：', err)
+    // 接口全挂时退回旧缓存（哪怕已过期），没有缓存才返回空数组
+    return cached ?? []
+  }
 }
 
 export async function getIssPosition() {
