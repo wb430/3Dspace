@@ -110,55 +110,59 @@ export function getCelestrakTleApi(group = 'visual') {
     `https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=tle`,
     {
       responseType: 'text',
-      timeout: 20000,
+      timeout: 12000,
     },
   )
 }
 
-// Celestrak 接口不稳定：偶尔返回空数据或超时，所以带重试 + 备用分组兜底
+// 数据来源优先级：Celestrak 接口直连（重试）→ 站点内 TLE 快照兜底 → stations 分组
+// 接口偶尔返回空数据或超时，且部分网络环境下浏览器直连不通，所以保留快照兜底
 async function fetchTleWithRetry() {
-  // 优先读随站点发布的 TLE 快照（构建时下载，同源无跨域/地区访问问题）
-  try {
-    const res = await service.get<string>(`${import.meta.env.BASE_URL}tle/visual.txt`, {
-      responseType: 'text',
-      timeout: 20000,
-    })
-    const satList = parseTLE(res.data || '')
-    if (satList.length > 0) {
-      return satList.map((item) => ({
-        name: item.name,
-        noradId: item.noradId,
-        line1: item.line1,
-        line2: item.line2,
-        satrec: item.satrec,
-      }))
-    }
-  } catch {
-    // 快照不可用时继续走 Celestrak 直连
-  }
-  const groups = ['visual', 'visual', 'stations']
+  const toItems = (text: string) =>
+    parseTLE(text || '').map((item) => ({
+      name: item.name,
+      noradId: item.noradId,
+      line1: item.line1,
+      line2: item.line2,
+      satrec: item.satrec,
+    }))
+
   let lastError: unknown = null
-  for (const group of groups) {
+
+  // 1) 接口直连：visual 分组重试两次
+  for (let i = 0; i < 2; i++) {
     try {
-      const res = await getCelestrakTleApi(group)
-      const satList = parseTLE(res.data || '')
-      if (satList.length > 0) {
-        // 只保留需要的字段（satrec 也保留，供轨道推演使用）
-        return satList.map((item) => ({
-          name: item.name,
-          noradId: item.noradId,
-          line1: item.line1,
-          line2: item.line2,
-          satrec: item.satrec,
-        }))
-      }
-      lastError = new Error(`Celestrak 返回空数据 (GROUP=${group})`)
+      const res = await getCelestrakTleApi('visual')
+      const items = toItems(res.data)
+      if (items.length > 0) return items
+      lastError = new Error('Celestrak 返回空数据 (GROUP=visual)')
     } catch (err) {
       lastError = err
     }
-    // 稍等一下再重试，避免连打接口
     await new Promise((resolve) => setTimeout(resolve, 1500))
   }
+
+  // 2) 接口不通时读随站点发布的 TLE 快照兜底（同源，无跨域/地区访问问题）
+  try {
+    const res = await service.get<string>(`${import.meta.env.BASE_URL}tle/visual.txt`, {
+      responseType: 'text',
+      timeout: 12000,
+    })
+    const items = toItems(res.data)
+    if (items.length > 0) return items
+  } catch (err) {
+    lastError = err
+  }
+
+  // 3) 最后尝试 stations 分组
+  try {
+    const res = await getCelestrakTleApi('stations')
+    const items = toItems(res.data)
+    if (items.length > 0) return items
+  } catch (err) {
+    lastError = err
+  }
+
   throw lastError ?? new Error('卫星数据加载失败')
 }
 
